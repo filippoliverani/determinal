@@ -1,0 +1,15 @@
+theme = Catppuccin Mocha
+
+font-size = 18
+bold-color = bright
+
+cursor-style = block
+cursor-style-blink = false
+
+window-width = 80
+window-height = 25
+unfocused-split-opacity = 0.9
+
+working-directory = home
+
+bell-features = no-system,no-audio,attention,title,border

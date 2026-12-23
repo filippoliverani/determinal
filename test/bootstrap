@@ -1,0 +1,105 @@
+#!/bin/bash
+# Runs a bootstrap script in a sandboxed HOME (with a space in it) with git and
+# brew stubbed, and checks what it leaves in the Ghostty config directory and
+# in the iTerm2 dynamic profiles directory.
+# Usage: test/bootstrap
+# The check expressions are single-quoted on purpose: check() evals them later.
+# shellcheck disable=SC2016,SC2034
+set -u
+
+repo="$(cd "$(dirname "$0")/.." && pwd)"
+bootstrap="$repo/bootstrap"
+ghostty="${GHOSTTY_BIN:-/Applications/Ghostty.app/Contents/MacOS/ghostty}"
+failures=0
+determinal_path=
+
+sandbox() {
+	root="$(mktemp -d)"
+	export HOME="$root/home dir"
+	mkdir -p "$HOME" "$root/bin"
+	cat >"$root/bin/git" <<EOF
+#!/bin/bash
+if [ "\$1" = clone ]; then mkdir -p "\$3/.git" && cp -R "$repo/ghostty" "$repo/iterm2" "\$3/"; fi
+EOF
+	printf '#!/bin/bash\necho "$*" >>"%s/brew.log"\n' "$root" >"$root/bin/brew"
+	chmod +x "$root/bin/git" "$root/bin/brew"
+	dir="$HOME/.config/ghostty"
+	profile="$HOME/Library/Application Support/iTerm2/DynamicProfiles/determinal.json"
+}
+
+run() {
+	(unset XDG_CONFIG_HOME; export DETERMINAL_PATH="${determinal_path:-}"; [ -n "$DETERMINAL_PATH" ] || unset DETERMINAL_PATH; PATH="$root/bin:$PATH" bash "$bootstrap" "$@") >"$root/out" 2>&1 ||
+		{ echo "  bootstrap exited non-zero:"; cat "$root/out"; }
+}
+
+check() {
+	if eval "$2"; then echo "  ok   $1"; else echo "  FAIL $1"; failures=$((failures + 1)); fi
+}
+
+echo "fresh install, run twice"
+sandbox; run; run
+check "config.ghostty links to the repo config" \
+	'[ "$(readlink "$dir/config.ghostty")" = "$HOME/.determinal/ghostty/config" ]'
+check "Ghostty accepts the linked file" '"$ghostty" +validate-config --config-file="$dir/config.ghostty" >/dev/null 2>&1'
+check "nothing else is left in the directory" '[ "$(/bin/ls -A "$dir")" = config.ghostty ]'
+check "the iTerm2 profile links to the repo profile" \
+	'[ "$(readlink "$profile")" = "$HOME/.determinal/iterm2/determinal.json" ]'
+check "the iTerm2 profile is one standalone profile named Determinal" \
+	'[ "$(jq -c "[.Profiles[] | [.Name, has(\"Dynamic Profile Parent Name\")]]" "$profile")" = "[[\"Determinal\",false]]" ]'
+
+echo "existing copy of the iTerm2 profile"
+sandbox; mkdir -p "$(dirname "$profile")"; echo "{}" >"$profile"; run
+check "the copy is replaced by the link and nothing else is left" \
+	'[ -L "$profile" ] && [ "$(/bin/ls -A "$(dirname "$profile")")" = determinal.json ]'
+
+echo "existing hand-written config.ghostty"
+sandbox; mkdir -p "$dir"; echo "font-size = 12" >"$dir/config.ghostty"; run
+check "the old content survives in a backup" '[ "$(cat "$dir/config.ghostty.backup" 2>/dev/null)" = "font-size = 12" ]'
+check "config.ghostty links to the repo config" \
+	'[ "$(readlink "$dir/config.ghostty")" = "$HOME/.determinal/ghostty/config" ]'
+
+echo "legacy link from an earlier bootstrap"
+sandbox; mkdir -p "$dir"; ln -s "$HOME/.determinal/ghostty/config" "$dir/config"; run
+check "the legacy link is gone" '[ ! -L "$dir/config" ]'
+check "config.ghostty links to the repo config" \
+	'[ "$(readlink "$dir/config.ghostty")" = "$HOME/.determinal/ghostty/config" ]'
+
+echo "legacy hand-written config"
+sandbox; mkdir -p "$dir"; echo "font-size = 12" >"$dir/config"; run
+check "the old content survives in a backup" '[ "$(cat "$dir/config.backup" 2>/dev/null)" = "font-size = 12" ]'
+check "only the backup and the link are left" '[ "$(/bin/ls -A "$dir" | xargs)" = "config.backup config.ghostty" ]'
+
+echo "download cut off before the last line"
+sandbox; sed '$d' "$repo/bootstrap" >"$root/partial"; bootstrap="$root/partial"; run; bootstrap="$repo/bootstrap"
+check "nothing is installed" '[ ! -e "$HOME/.determinal" ] && [ ! -e "$dir" ] && [ ! -e "$HOME/Library" ]'
+
+echo "custom install path"
+sandbox; determinal_path="$HOME/dot files/determinal"; run; determinal_path=
+check "the repo is cloned there" '[ -e "$HOME/dot files/determinal/.git" ] && [ ! -e "$HOME/.determinal" ]'
+check "config.ghostty links to the config there" \
+	'[ "$(readlink "$dir/config.ghostty")" = "$HOME/dot files/determinal/ghostty/config" ]'
+check "the iTerm2 profile links to the profile there" \
+	'[ "$(readlink "$profile")" = "$HOME/dot files/determinal/iterm2/determinal.json" ]'
+
+echo "plain run"
+sandbox; run
+check "Ghostty is installed and linked" 'grep -qx "install --cask ghostty" "$root/brew.log" && [ -L "$dir/config.ghostty" ]'
+check "iTerm2 is installed and linked" 'grep -qx "install --cask iterm2" "$root/brew.log" && [ -L "$profile" ]'
+
+echo "ghostty only"
+sandbox; run ghostty
+check "Ghostty is linked" '[ -L "$dir/config.ghostty" ]'
+check "iTerm2 is not touched" '! grep -q iterm2 "$root/brew.log" && [ ! -e "$HOME/Library" ]'
+
+echo "iterm2 only"
+sandbox; run iterm2
+check "the iTerm2 profile is linked" '[ -L "$profile" ]'
+check "Ghostty is not touched" '! grep -q ghostty "$root/brew.log" && [ ! -e "$dir" ]'
+
+echo "unknown terminal name"
+sandbox; run ghostty kitty >/dev/null
+check "bootstrap refuses and installs nothing" \
+	'grep -q kitty "$root/out" && [ ! -e "$HOME/.determinal" ] && [ ! -e "$root/brew.log" ]'
+
+echo "failures: $failures"
+[ "$failures" -eq 0 ]

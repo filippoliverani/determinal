@@ -1,0 +1,56 @@
+#!/bin/bash
+
+set -e
+
+main() {
+	DETERMINAL_PATH="${DETERMINAL_PATH:-$HOME/.determinal}"
+	terminals="${*:-ghostty iterm2}"
+
+	for terminal in $terminals; do
+		case "$terminal" in
+		ghostty | iterm2) ;;
+		*)
+			echo "Unknown terminal: $terminal. Use ghostty, iterm2 or both." >&2
+			exit 1
+			;;
+		esac
+	done
+
+	if [ -e "$DETERMINAL_PATH/.git" ]; then
+		cd "$DETERMINAL_PATH" && git pull --ff-only
+	else
+		git clone https://github.com/filippoliverani/determinal.git "$DETERMINAL_PATH"
+	fi
+
+	for terminal in $terminals; do
+		"install_$terminal"
+	done
+}
+
+install_ghostty() {
+	brew install --cask ghostty
+
+	ghostty_config_path="${XDG_CONFIG_HOME:-$HOME/.config}/ghostty"
+	ghostty_config="$ghostty_config_path/config.ghostty"
+	legacy_ghostty_config="$ghostty_config_path/config"
+	mkdir -p "$ghostty_config_path"
+	if [ "$(readlink "$legacy_ghostty_config")" = "$DETERMINAL_PATH/ghostty/config" ]; then
+		rm "$legacy_ghostty_config"
+	fi
+	for existing_config in "$legacy_ghostty_config" "$ghostty_config"; do
+		if [ -e "$existing_config" ] && [ ! -L "$existing_config" ]; then
+			mv "$existing_config" "$existing_config.backup"
+		fi
+	done
+	ln -sfn "$DETERMINAL_PATH/ghostty/config" "$ghostty_config"
+}
+
+install_iterm2() {
+	brew install --cask iterm2
+
+	iterm2_profiles_path="$HOME/Library/Application Support/iTerm2/DynamicProfiles"
+	mkdir -p "$iterm2_profiles_path"
+	ln -sfn "$DETERMINAL_PATH/iterm2/determinal.json" "$iterm2_profiles_path/determinal.json"
+}
+
+main "$@"

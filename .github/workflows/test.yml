@@ -1,0 +1,21 @@
+name: Test
+
+# Started by hand: hosted macOS runners are often unavailable, and a job that
+# never starts would fail every push.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: brew install jq
+      - run: brew install --cask ghostty
+      - run: test/bootstrap
